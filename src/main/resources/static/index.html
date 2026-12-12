@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>毕业设计管理系统</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#18263a;font:16px/1.6 system-ui}
+main{width:min(1060px,100% - 32px);margin:40px auto}h1{margin:0;font-size:clamp(28px,6vw,42px)}h2{margin:0 0 14px;font-size:20px}
+.layout{display:grid;grid-template-columns:minmax(240px,1fr) minmax(0,2fr);gap:18px}
+section,aside{background:white;border:1px solid #d9e1ee;border-radius:12px;padding:20px}
+label{display:grid;gap:4px;margin:8px 0}button,input,select,textarea{font:inherit;color:inherit;border:1px solid #aab8cc;border-radius:7px;padding:8px 10px;background:white}
+textarea{width:100%;min-height:90px;resize:vertical}button{cursor:pointer}.primary{background:#234b9b;color:white;border-color:#234b9b}
+button:disabled{opacity:.6;cursor:default}.items{padding:0;list-style:none}.items button{display:block;width:100%;text-align:left;margin:8px 0}
+.items button[aria-current=true]{background:#edf3ff;border-color:#5276bb}.items small{display:block;color:#4c5d78}
+.steps{display:flex;gap:6px;flex-wrap:wrap;padding:0;list-style:none}.steps li{padding:4px 8px;border-radius:6px;background:#eff2f6}
+.steps li[aria-current=step]{background:#234b9b;color:white}.steps li.done{background:#e1f4e9;color:#1b6240}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:4px 0 12px}progress{width:100%;accent-color:#234b9b}
+.error{color:#9a2323}p[role=status]{min-height:24px}.muted{color:#4c5d78}summary{cursor:pointer}
+@media(max-width:700px){.layout{grid-template-columns:1fr}}
+</style>
+<main id="app">
+  <h1>毕业设计管理系统</h1>
+  <p role="status" :class="{error:failed}">{{message}}</p>
+  <div class="layout">
+    <aside>
+      <button class="primary" :disabled="busy" @click="newTopic">新建选题</button>
+      <label>搜索学生或选题 <input type="search" v-model.trim="filter"></label>
+      <p v-if="!filtered.length" class="muted">暂无匹配选题</p>
+      <ul class="items"><li v-for="item in filtered" :key="item.id">
+        <button :disabled="busy" :aria-current="String(active?.id===item.id)" @click="select(item)">
+          <strong>{{item.title}}</strong><small>{{item.student}} · {{stageName(item.stage)}}</small>
+        </button>
+      </li></ul>
+    </aside>
+    <section>
+      <h2>{{active ? active.title : '新建选题'}}</h2>
+      <template v-if="active">
+        <p>{{active.student}} · 指导教师 {{active.advisor}}</p>
+        <pre>{{active.description}}</pre>
+        <p><strong>毕设进度</strong> · {{stageName(active.stage)}} · {{percentage}}%</p>
+        <progress :value="percentage" max="100" aria-label="毕设进度"></progress>
+        <ol class="steps"><li v-for="(step,index) in steps" :key="step"
+          :aria-current="active.stage===index?'step':undefined" :class="{done:active.stage>index}">{{step}}</li></ol>
+        <details v-for="item in records" :key="item.label">
+          <summary>{{item.label}}{{item.result===null?'':item.result?'（通过）':'（未通过）'}}</summary><pre>{{item.content}}</pre>
+        </details>
+        <p class="muted">最近更新 {{active.updated_at}}</p>
+        <button v-if="active.stage<=0 && !editing" :disabled="busy" @click="editTopic">
+          {{active.stage===-1?'修改并重新提交':'修改选题'}}
+        </button>
+      </template>
+      <form v-if="!active || editing" @submit.prevent="saveTopic">
+        <label>学生 <input v-model.trim="topic.student" maxlength="80" required></label>
+        <label>指导教师 <input v-model.trim="topic.advisor" maxlength="80" required></label>
+        <label>选题名称 <input v-model.trim="topic.title" maxlength="150" required></label>
+        <label>选题说明 <textarea v-model.trim="topic.description" maxlength="2000" required></textarea></label>
+        <button class="primary" :disabled="busy">提交选题</button>
+        <button v-if="editing" type="button" :disabled="busy" @click="editing=false">取消</button>
+      </form>
+      <form v-else-if="operation" @submit.prevent="submit">
+        <label>{{operation.prompt}}
+          <textarea v-model.trim="submission.content" :maxlength="operation.action==='review'?2000:6000" required></textarea>
+        </label>
+        <label v-if="operation.decision">结果
+          <select v-model="submission.passed" required>
+            <option value="" disabled>请选择</option><option value="true">通过</option><option value="false">不通过</option>
+          </select>
+        </label>
+        <button class="primary" :disabled="busy">{{operation.label}}</button>
+      </form>
+    </section>
+  </div>
+</main>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script>
+const steps=['选题审核','开题报告','中期答辩','终期答辩','毕业材料'];
+const operations=[
+  {action:'review',label:'保存审核结果',prompt:'审核意见',decision:true},
+  {action:'proposal',label:'提交开题报告',prompt:'开题报告正文或资料链接'},
+  {action:'midterm',label:'保存中期答辩',prompt:'中期答辩日期、情况及意见',decision:true},
+  {action:'final',label:'保存终期答辩',prompt:'终期答辩日期、情况及意见',decision:true},
+  {action:'materials',label:'提交并归档',prompt:'毕业材料清单、说明或资料链接'},
+];
+const blankTopic=()=>({student:'',advisor:'',title:'',description:''});
+const blankSubmission=()=>({content:'',passed:''});
+Vue.createApp({
+  data:()=>({items:[],active:null,steps,topic:blankTopic(),submission:blankSubmission(),filter:'',editing:false,busy:false,message:'',failed:false}),
+  computed:{
+    filtered(){return this.items.filter(item=>(item.title+' '+item.student).toLowerCase().includes(this.filter.toLowerCase()));},
+    operation(){return operations[this.active?.stage];},
+    percentage(){return Math.max(0,this.active?.stage ?? 0)*20;},
+    records(){
+      if(!this.active)return [];
+      const a=this.active;
+      return [
+        {label:'选题审核',content:a.review,result:a.stage===0?null:a.stage!==-1},
+        {label:'开题报告',content:a.proposal,result:null},
+        {label:'中期答辩',content:a.midterm,result:a.midterm_passed},
+        {label:'终期答辩',content:a.final_defense,result:a.final_passed},
+        {label:'毕业材料',content:a.materials,result:null},
+      ].filter(item=>item.content);
+    },
+  },
+  mounted(){this.perform(()=>this.reload());},
+  methods:{
+    async api(suffix='',method='GET',data){
+      const response=await fetch('/api/designs'+suffix,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+      if(!response.ok){
+        const reason=await response.json().catch(()=>({}));
+        throw Error(reason.error || '请求失败（HTTP '+response.status+'）');
+      }
+      return method==='GET'?response.json():undefined;
+    },
+    async perform(action){
+      if(this.busy)return;
+      this.busy=true;this.failed=false;this.message='';
+      try{await action();}catch(error){this.failed=true;this.message=error.message;}finally{this.busy=false;}
+    },
+    async reload(id){this.items=await this.api();if(id)this.select(this.items.find(item=>item.id===id));},
+    stageName(stage){return stage===-1?'审核退回':stage===5?'已归档':'待'+steps[stage];},
+    select(item){this.active=item??null;this.editing=false;this.submission=blankSubmission();},
+    newTopic(){this.select(null);this.topic=blankTopic();this.message='';},
+    editTopic(){
+      const {student,advisor,title,description}=this.active;
+      this.topic={student,advisor,title,description};this.editing=true;
+    },
+    saveTopic(){return this.perform(async()=>{
+      const id=this.editing?this.active.id:null;
+      await this.api(id?'/'+id:'',id?'PUT':'POST',this.topic);
+      this.topic=blankTopic();await this.reload(id);
+      this.message='已提交选题，等待审核';
+    });},
+    submit(){return this.perform(async()=>{
+      const {id}=this.active;
+      const {action,decision}=this.operation;
+      const {content,passed}=this.submission;
+      await this.api('/'+id+'/'+action,'POST',decision?{content,passed:passed==='true'}:{content});
+      await this.reload(id);this.message=action==='materials'?'材料已归档':'记录已保存';
+    });},
+  }
+}).mount('#app');
+</script>
+</html>
